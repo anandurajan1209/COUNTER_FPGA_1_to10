@@ -1,6 +1,9 @@
 `timescale 1ns / 1ps
 
-module top (
+module top #(
+    parameter [26:0] TICK_CYCLES = 27'd33_333_333,
+    parameter [19:0] DEBOUNCE_CYCLES = 20'd1_000_000
+) (
     input wire clk_100mhz,
     input wire GPIO_PB_SW3,         // BTN3 for Reset
     
@@ -18,37 +21,39 @@ module top (
     // -------------------------------------------------------------
     // 1. Reset Button Debouncer (BTN3)
     // -------------------------------------------------------------
-    reg [19:0] rst_debounce = 0;
-    reg rst_sync = 0, rst_clean = 0;
-    wire rst_pressed;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] button_sync = 0;
+    reg [19:0] stable_cycles = 0;
+    reg pressed = 0;
+    reg rst_pressed = 0;
 
     always @(posedge clk_100mhz) begin
-        rst_debounce <= rst_debounce + 1;
-        if (rst_debounce == 20'd0) begin
-            rst_sync <= GPIO_PB_SW3;
+        button_sync <= {button_sync[0], GPIO_PB_SW3};
+        rst_pressed <= 0;
+        if (button_sync[1] == pressed) begin
+            stable_cycles <= 0;
+        end else if (stable_cycles == DEBOUNCE_CYCLES - 1'b1) begin
+            stable_cycles <= 0;
+            pressed <= button_sync[1];
+            rst_pressed <= button_sync[1];
+        end else begin
+            stable_cycles <= stable_cycles + 1'b1;
         end
     end
-    // Edge detection for a clean reset trigger
-    always @(posedge clk_100mhz) begin
-        rst_clean <= rst_sync;
-    end
-    assign rst_pressed = (rst_sync && !rst_clean);
-    // -------------------------------------------------------------
-    // 2. Automatic 1Hz Timer (1 Second Tick)
-    // -------------------------------------------------------------
-    reg [26:0] sec_counter = 0;
-    reg tick_1hz = 0;
+
+    // 2. One clock-enable pulse per interval (about 3 Hz at 100 MHz)
+    reg [26:0] tick_counter = 0;
+    reg tick_enable = 0;
 
     always @(posedge clk_100mhz) begin
         if (rst_pressed) begin
-            sec_counter <= 0;
-            tick_1hz <= 0;
-        end else if (sec_counter == 27'd33_333_332) begin
-            sec_counter <= 0;
-            tick_1hz <= 1'b1;
+            tick_counter <= 0;
+            tick_enable <= 0;
+        end else if (tick_counter == TICK_CYCLES - 1'b1) begin
+            tick_counter <= 0;
+            tick_enable <= 1'b1;
         end else begin
-            sec_counter <= sec_counter + 1;
-            tick_1hz <= 1'b0;
+            tick_counter <= tick_counter + 1;
+            tick_enable <= 1'b0;
         end
     end
     // -------------------------------------------------------------
@@ -66,7 +71,7 @@ module top (
             right_count <= 4'd1;
             left_count  <= 4'd0;
             is_finished <= 1'b0;
-        end else if (!is_finished && tick_1hz) begin
+        end else if (!is_finished && tick_enable) begin
             if (right_count == 4'd10) begin
                 right_count <= 4'd1;           // Reset right counter to 1
                 if (left_count == 4'd9) begin
@@ -163,6 +168,7 @@ module top (
                     case(active_anode)
                         2'b10: begin GPIO_7SEG_1_AN = 4'b1101; GPIO_7SEG_1_SEG = encode_char(5'd1); end
                         2'b11: begin GPIO_7SEG_1_AN = 4'b1110; GPIO_7SEG_1_SEG = encode_char(5'd0); end
+                        default: begin end // Unused digits stay blank
                     endcase
                 end else begin
                     if (active_anode == 2'b11) begin
@@ -177,6 +183,7 @@ module top (
                 case(active_anode)
                     2'b10: begin GPIO_7SEG_0_AN = 4'b1101; GPIO_7SEG_0_SEG = encode_char(5'd1); end
                     2'b11: begin GPIO_7SEG_0_AN = 4'b1110; GPIO_7SEG_0_SEG = encode_char(5'd0); end
+                    default: begin end // Unused digits stay blank
                 endcase
             end else begin
                 if (active_anode == 2'b11) begin
